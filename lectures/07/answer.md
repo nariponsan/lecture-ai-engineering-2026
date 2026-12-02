@@ -77,7 +77,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展1（基礎・実装・発展1）
+- どこまで進んだか：発展2（基礎・実装・発展1・発展2）
 - やったこと：演習で公開したアプリをそのまま使い、ログ・`terraform state list`・ログインなしの API 呼び出しの結果から、動作・公開範囲・構成をまとめ、ログのトークン数と Bedrock の単価から推論の月額を試算した。実装では、画面の見出しの文言を 1 か所だけ変えてビルド・plan・apply し、画面とログで変更の前後を比べてから、元に戻して plan・apply をやり直した。発展1では、LLM の接続先を Bedrock から Gemini API に変え、わざと存在しないモデル名にして失敗を観察してから直し、最後に Bedrock に戻した。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-01 14:48:24 UTC（日本時間 23:48）に画面から「クラウドとは何ですか？一文で答えてください。」と質問し、回答が返った。ログでは、使ったモデル `us.amazon.nova-lite-v1:0`、`stopReason: end_turn`、入力 15・出力 30 トークン、実行時間 2,747 ms（課金 3,119 ms）、メモリ 128 MB 中 90 MB 使用、初回の起動 `Init Duration` 371 ms。共有の Bedrock への切り替え（`Switching` の行）は出ておらず、自分のアカウントの Bedrock で動いた。
@@ -200,12 +200,32 @@ REPORT RequestId: 6e315283-1978-4b7f-9be7-29df6c68bf5c    Duration: 3340.86 ms  
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
 
 - 2-1 判断の基準（Green を出す前に決めたもの）：
-- 2-1 Green の変更：
+  1. Green のエラーが 0 件
+  2. Green の処理時間（ログの `REPORT` の `Duration`）が、Blue の 2 倍を超えない（`Init Duration` が付いたコールドスタートの回は除いて比べる）
+  3. Green の回答が質問に沿っている（`Hello` にあいさつを返している）
+  4. Green の件数が 3 件未満なら、もう一度 30 回呼んで数を増やしてから判断する
+- 2-1 Green の変更：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` → `us.amazon.nova-micro-v1:0`（1 か所だけ）。Blue はバージョン 1（Nova Lite）、Green はバージョン 2（Nova Micro）。
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
+  - エイリアス化：`Plan: 3 to add, 3 to change, 2 to destroy.`（`aws_lambda_alias.live` の作成、`aws_lambda_permission.api_gateway` と `aws_api_gateway_deployment.chatbot` の置き換え、`aws_api_gateway_integration.chat_post`・`aws_api_gateway_stage.prod`・`aws_lambda_function.chat` の更新）。適用後の最初のバージョンは `1`。画面から質問して回答が返ることを確かめた。
+  - カナリア（`stable_version = "1"`、`canary_weight = 0.1`）：`Plan: 0 to add, 2 to change, 0 to destroy.`（Lambda の環境変数と新しいバージョン、エイリアスの `routing_config`）。最新のバージョンは `2`。
+  - 切り替え（`stable_version = "2"`、`canary_weight = 0`）：`Plan: 0 to add, 1 to change, 0 to destroy.`（エイリアスの `function_version` が `1` → `2`、`routing_config` が消える）
+  - 切り戻し（`stable_version = "1"`）：`Plan: 0 to add, 1 to change, 0 to destroy.`
 - 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
-- 2-1 切り替えたか、切り戻したか、その理由：
-- 2-1 切り戻しにかかった時間：
+  - エイリアス `live` を 30 回呼んだ結果：バージョン 1 が 26 回、バージョン 2 が 4 回。
+  - ログ（`REPORT` の行の 2 列目の `[1]`・`[2]` で分けて集計）：
+
+    | バージョン | モデル（`Using model:`） | 回数 | エラー | 平均 Duration（コールドスタートを除く） |
+    |---|---|---|---|---|
+    | 1（Blue） | `us.amazon.nova-lite-v1:0` | 26（うちコールドスタート 1） | 0 | 743 ms |
+    | 2（Green） | `us.amazon.nova-micro-v1:0` | 4（うちコールドスタート 1） | 0 | 383 ms |
+
+  - 回答は 30 件とも `stopReason: end_turn`。Green の 4 件は「Hello! How can I assist you today? Whether you have a question, need information, or just want to chat, I'm here to help.」のような短いあいさつで、質問に沿っていた。Blue は長めで、話題の例を箇条書きで並べる回答もあった。
+- 2-1 切り替えたか、切り戻したか、その理由：切り替えた。決めておいた 4 つの基準（エラー 0 件、応答時間は Blue の約半分、回答が質問に沿っている、Green 4 件）をすべて満たしたため。切り替えたあと、30 回呼んで 30 回ともバージョン 2 になったことを確かめた。そのあと、手順どおり切り戻しも行った。
+- 2-1 切り戻しにかかった時間：`time (terraform plan -out=day7.tfplan && terraform apply day7.tfplan)` で **約 29 秒**（`real 0m29.074s`）。切り戻したあと 5 回呼んで 5 回ともバージョン 1、ログは `Using model: us.amazon.nova-lite-v1:0`。`terraform.tfvars` の `model_id` は Nova Micro のままだが、バージョン 1 には作ったときの設定（Nova Lite）が固定されているので、作り直さずに戻せた。
 - 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
+  - `aws lambda update-alias --function-name "${FN}" --name live --function-version 2` で、エイリアスを直接バージョン 2 に向けた（`real 0m1.651s`、Terraform 経由の約 29 秒よりずっと速い）。
+  - そのあとの `terraform plan` は `Plan: 0 to add, 1 to change, 0 to destroy.`、`aws_lambda_alias.live` の `function_version = "2" -> "1"`。コード（`stable_version = "1"`）と実物（2）がずれていて、Terraform は実物をコードに戻そうとした。予想では `No changes.` だと思っていた。
+  - 実物に合わせて、`terraform.tfvars` の `stable_version` を `"2"` に書き換え、plan が `No changes.` になることを確かめた。理由：直接変えた結果をコードにも残すほうが、しっかりしたやり方だと思ったため。ずれたままにすると、次に誰かが別の目的で apply したときに、黙って元に戻されてしまう。ただし `terraform.tfvars` は Git に入らないので、なぜ 2 にしたかは、この answer.md に残している。
 - 2-2 使った AI と、指示（貼り付け）：
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：
