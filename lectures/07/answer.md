@@ -77,8 +77,8 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎
-- やったこと：演習で公開したアプリをそのまま使い、ログ・`terraform state list`・ログインなしの API 呼び出しの結果から、動作・公開範囲・構成をまとめ、ログのトークン数と Bedrock の単価から推論の月額を試算した。
+- どこまで進んだか：実装（基礎・実装）
+- やったこと：演習で公開したアプリをそのまま使い、ログ・`terraform state list`・ログインなしの API 呼び出しの結果から、動作・公開範囲・構成をまとめ、ログのトークン数と Bedrock の単価から推論の月額を試算した。実装では、画面の見出しの文言を 1 か所だけ変えてビルド・plan・apply し、画面とログで変更の前後を比べてから、元に戻して plan・apply をやり直した。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-01 14:48:24 UTC（日本時間 23:48）に画面から「クラウドとは何ですか？一文で答えてください。」と質問し、回答が返った。ログでは、使ったモデル `us.amazon.nova-lite-v1:0`、`stopReason: end_turn`、入力 15・出力 30 トークン、実行時間 2,747 ms（課金 3,119 ms）、メモリ 128 MB 中 90 MB 使用、初回の起動 `Init Duration` 371 ms。共有の Bedrock への切り替え（`Switching` の行）は出ておらず、自分のアカウントの Bedrock で動いた。
   - **公開範囲**：
@@ -116,10 +116,38 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
-- plan の差分（最後の行と、変わるリソース）：
+- 変更したところと理由：`simplechat/frontend/src/App.jsx` の 112 行目、画面の見出し `<h1>Bedrock LLM チャットボット</h1>` を `<h1>AIE2026 第7回 チャットボット</h1>` に変えた（1 か所だけ）。画面を変えると、plan に「削除」が出ることがあると手順書にあったので、何が消えるのかを plan で読んで判断する練習として選んだ。変更後に `npm run build` を実行した。
+  - ビルドの結果、JS のファイル名が `index-Y9S7VBKr.js` → `index-DykQdXZJ.js` に変わり、CSS は `index-CcxwEGk7.css` のままだった。ファイル名の後ろの文字は中身から作る指紋（ハッシュ）なので、見出しの文字が入っている JS だけが変わった。
+- plan の差分（最後の行と、変わるリソース）：`Plan: 1 to add, 1 to change, 1 to destroy.`
+
+```text
+  # aws_s3_object.frontend["assets/index-DykQdXZJ.js"] will be created
+  # aws_s3_object.frontend["assets/index-Y9S7VBKr.js"] will be destroyed
+  # (because key ["assets/index-Y9S7VBKr.js"] is not in for_each map)
+  # aws_s3_object.index_html will be updated in-place
+```
+
+  - 消えるのは古い画面の JS ファイル 1 つだけで、`aws_s3_bucket` や `aws_cloudfront_distribution` の削除・置き換えは出ていないので、意図した変更と判断して適用した。`index.html` は、読み込む JS のファイル名が変わるので更新される。
+  - apply の結果：`Apply complete! Resources: 1 added, 1 changed, 1 destroyed.`（CloudFront を作り直さないので、すぐ終わった）
 - 変更の前後の結果（同じ質問での違い）：
+  - 画面：再読み込みすると、すぐ新しい見出しになった。
+  - 同じ質問「クラウドとは何ですか？一文で答えてください。」の比較（ログより）：
+
+    | | 変更前（12/1） | 変更後（12/2） |
+    |---|---|---|
+    | モデル | `us.amazon.nova-lite-v1:0` | `us.amazon.nova-lite-v1:0` |
+    | 入力／出力トークン | 15／30 | 15／26 |
+    | 実行時間（Duration） | 2,747 ms | 2,619 ms |
+    | 起動時間（Init Duration） | 371 ms | 344 ms |
+    | 回答 | クラウドは、インターネットを通じてリモートサーバー上でデータやアプリケーションを管理・利用するサービスの総称です。 | クラウドは、インターネットを通じて遠隔地のサーバーを利用してデータやアプリケーションを提供するサービスです。 |
+
+  - 変えたのは画面だけなので、Lambda と Bedrock の動き（モデル・入力）は変わっていない。回答の言い回しと出力のトークン数が違うのは、`index.py` で `temperature: 0.7` になっていて、同じ質問でも毎回少し違う答えになるため。変更後も `Init Duration` が出ているのは、一晩たって Lambda が起動し直したため。
 - 戻し方と、戻した結果：
+  - `git diff --stat` で変更が `App.jsx` の 1 行だけであることを確かめ、`git restore simplechat/frontend/src/App.jsx` で戻した。`npm run build` をやり直すと、JS のファイル名は元の `index-Y9S7VBKr.js` に戻った（中身が同じなら、指紋も同じになる）。
+  - `terraform plan -out=day7.tfplan` は、さっきと逆向きの `Plan: 1 to add, 1 to change, 1 to destroy.`（`index-Y9S7VBKr.js` を作り、`index-DykQdXZJ.js` を消し、`index.html` を更新）。適用して `Apply complete! Resources: 1 added, 1 changed, 1 destroyed.`。画面の見出しが「Bedrock LLM チャットボット」に戻ったことを確かめた。
+- 実装の気づき：
+  - 画面の変更は、再読み込みするとすぐ届いた。当然すぐ変わるものだと思っていたが、それはそうなるように設定してあるからだった。JS・CSS は中身が変わるとファイル名も変わり（Vite のハッシュ）、入口の `index.html` には Terraform（`frontend_upload.tf`）で `cache_control = "no-cache"`（一時保存しない）が付いている。この設定がなければ、CloudFront が古い `index.html` を配り続け、デプロイは成功したのに画面が変わらない、ということも起こりうる。「デプロイしたらすぐ届く」は自然にそうなるものではなく、届くように設計した結果だと分かった。
+  - 画面だけを変えても、裏側（Lambda・Bedrock）には影響しないことを、ログのモデル名・入力トークン数で確かめられた。役割ごとに分かれているので、変更の影響する範囲も分かれている（講義の「層を分ける理由」）。
 
 ### 発展1 の記録
 
