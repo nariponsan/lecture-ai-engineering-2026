@@ -77,11 +77,40 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
-- やったこと：
+- どこまで進んだか：基礎
+- やったこと：演習で公開したアプリをそのまま使い、ログ・`terraform state list`・ログインなしの API 呼び出しの結果から、動作・公開範囲・構成をまとめ、ログのトークン数と Bedrock の単価から推論の月額を試算した。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+  - **動作**：2026-12-01 14:48:24 UTC（日本時間 23:48）に画面から「クラウドとは何ですか？一文で答えてください。」と質問し、回答が返った。ログでは、使ったモデル `us.amazon.nova-lite-v1:0`、`stopReason: end_turn`、入力 15・出力 30 トークン、実行時間 2,747 ms（課金 3,119 ms）、メモリ 128 MB 中 90 MB 使用、初回の起動 `Init Duration` 371 ms。共有の Bedrock への切り替え（`Switching` の行）は出ておらず、自分のアカウントの Bedrock で動いた。
+  - **公開範囲**：
+    | 使う人・使い方 | できること |
+    |---|---|
+    | 画面の URL を知っている人（誰でも） | ログイン画面を開くことはできる。Create Account のタブがなく、新しい登録はできない |
+    | `allowed_emails` に書いたアドレスの人（自分だけ） | 招待メールの仮パスワードでログインし、新しいパスワードを決めて質問できる |
+    | ログインせずに API を直接呼ぶ | `HTTP/2 401`（`Unauthorized`）。API Gateway が Cognito のトークンを確かめて断るので、Lambda も Bedrock も呼ばれない（ログにも出ない） |
+    - 画面のファイルは誰でも取得できるので、秘密の値は置かない。Bedrock を呼ぶ権限は Lambda の実行ロールだけが持っている。
+  - **構成**：`terraform state list` は 44 行。うち `data.` で始まる 8 行は、作ったものではなく参照した情報（アカウント ID、リージョン、Lambda の zip、IAM ポリシーの文書など）で、残りの 36 個が apply で作ったリソース（`36 added` と一致）。
+    | 役割 | AWS のサービス | 作られたリソース | 数 |
+    |---|---|---|---|
+    | 画面の配信（CDN） | CloudFront | `aws_cloudfront_distribution.website`、`aws_cloudfront_origin_access_control.website` | 2 |
+    | 画面ファイルの保存 | S3 | `aws_s3_bucket.website`、`aws_s3_bucket_public_access_block.website`、`aws_s3_bucket_policy.website`、`aws_s3_bucket_cors_configuration.website`、`aws_s3_object.index_html`、`aws_s3_object.config_js`、`aws_s3_object.frontend`（js・css の 2 つ） | 8 |
+    | 利用者の認証 | Cognito | `aws_cognito_user_pool.chatbot`、`aws_cognito_user_pool_client.chatbot`、`aws_cognito_user.allowed[0]` | 3 |
+    | API の入口 | API Gateway | `aws_api_gateway_rest_api.chatbot`、`resource.chat`、`method`（3）、`integration`（3）、`method_response`（2）、`integration_response`（2）、`gateway_response`（2）、`authorizer.cognito`、`deployment.chatbot`、`stage.prod` | 17 |
+    | アプリの処理 | Lambda | `aws_lambda_function.chat`、`aws_lambda_permission.api_gateway`、`aws_iam_role.chat_lambda`、`aws_iam_role_policy_attachment.chat_lambda_basic` | 4 |
+    | 回答の生成 | Bedrock | `aws_iam_role_policy.chat_lambda_bedrock`（Lambda が Bedrock を呼ぶ許可だけ） | 1 |
+    | ログ | CloudWatch Logs | `aws_cloudwatch_log_group.chat_lambda` | 1 |
+    - Bedrock だけは、モデルそのものを作っていない。モデルは AWS がマネージドサービスとして動かしていて、作ったのは「呼んでよい」という権限だけだった。
+  - **月額試算**（推論の料金のみ、無料利用枠を引く前）：
+    - 前提：利用者 100 人 × 1 日 10 回 × 20 日 = 月 20,000 回。1 回あたり入力 15・出力 30 トークン（STEP 5 のログの `usage`）。モデルは `us.amazon.nova-lite-v1:0`、単価は 100 万トークンあたり入力 $0.06・出力 $0.24（米国リージョン・Standard のオンデマンド料金。講義資料 p.91 の値）。
+    - 計算：20,000 ×（15 × 0.06 ＋ 30 × 0.24）÷ 1,000,000 ＝ 入力 $0.018 ＋ 出力 $0.144 ＝ **約 $0.16／月**（1 ドル 150 円で約 24 円）。料金の約 9 割は出力の分。
+    - 参考：会話を続けて履歴が入力に入り、1 回あたり入力 2,000・出力 500 トークンになると、同じ回数で 20,000 ×（2,000 × 0.06 ＋ 500 × 0.24）÷ 1,000,000 ＝ **$4.80／月**（約 30 倍）。
+    - このほかに Lambda・API Gateway・CloudFront・S3・CloudWatch Logs の利用料がかかる（ここでは計算していない）。
 - AI ツールを使った箇所と、自分で確かめた範囲：
+  - Claude（claude.ai）に、手順の案内、plan・ログの読み方の説明、`terraform state list` の役割ごとの振り分け、月額の計算の確認、answer.md の下書きを手伝ってもらった。
+  - コマンドの実行、AWS のアカウント ID とロールの確認、画面でのログインと質問、ログインなしの 401 の確認は、自分で行った。plan の件数・ログの数字・state の行数は、自分の画面の出力をそのまま使っている。各段階で結果を先に予想してから実行し、予想と比べた（例：ログインなしの API は「サーバーのエラー」と予想したが、実際は 401 だった。state の行数は 36 より多いと予想し、44 だった）。
 - 気づき・疑問：
+  - AI の料金は思ったより安かった。月 2 万回の質問でも、短い質問なら推論は数十円で済む。
+  - ただし、会話を続けると、それまでのやりとりも毎回入力に入るので、同じ回数でも何十倍にもなる。料金は回数だけでなく、入力の長さ（履歴）で決まるので、そこに気をつけたい。
+  - 疑問：画面やログのような利用料が小さい部分より、講義の事例のように、使われすぎたときの転送量や呼び出し回数の方が、料金としては大きくなりうるのではないか。予算の通知だけでなく、利用の上限をどこで決めるかも考えたい。
 
 ### 実装 の記録
 
