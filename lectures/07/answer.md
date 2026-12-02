@@ -77,8 +77,8 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：実装（基礎・実装）
-- やったこと：演習で公開したアプリをそのまま使い、ログ・`terraform state list`・ログインなしの API 呼び出しの結果から、動作・公開範囲・構成をまとめ、ログのトークン数と Bedrock の単価から推論の月額を試算した。実装では、画面の見出しの文言を 1 か所だけ変えてビルド・plan・apply し、画面とログで変更の前後を比べてから、元に戻して plan・apply をやり直した。
+- どこまで進んだか：発展1（基礎・実装・発展1）
+- やったこと：演習で公開したアプリをそのまま使い、ログ・`terraform state list`・ログインなしの API 呼び出しの結果から、動作・公開範囲・構成をまとめ、ログのトークン数と Bedrock の単価から推論の月額を試算した。実装では、画面の見出しの文言を 1 か所だけ変えてビルド・plan・apply し、画面とログで変更の前後を比べてから、元に戻して plan・apply をやり直した。発展1では、LLM の接続先を Bedrock から Gemini API に変え、わざと存在しないモデル名にして失敗を観察してから直し、最後に Bedrock に戻した。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
   - **動作**：2026-12-01 14:48:24 UTC（日本時間 23:48）に画面から「クラウドとは何ですか？一文で答えてください。」と質問し、回答が返った。ログでは、使ったモデル `us.amazon.nova-lite-v1:0`、`stopReason: end_turn`、入力 15・出力 30 トークン、実行時間 2,747 ms（課金 3,119 ms）、メモリ 128 MB 中 90 MB 使用、初回の起動 `Init Duration` 371 ms。共有の Bedrock への切り替え（`Switching` の行）は出ておらず、自分のアカウントの Bedrock で動いた。
   - **公開範囲**：
@@ -153,12 +153,47 @@
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：Gemini API（`generativelanguage.googleapis.com` の `generateContent`）、モデル `gemini-3.5-flash-lite`（`terraform.tfvars` の `model_id` で指定し、Lambda の環境変数 `MODEL_ID` で渡した）。
 - API の仕様（認証・リクエストとレスポンスの形）：
+  - 先に Codespaces から `curl` で最小の 1 リクエストを送り、返る形を確かめた（入力 13・出力 26 トークン、`finishReason: STOP`）。
+  - Bedrock（Nova）と比べると、「質問して答えをもらう」のは同じでも、送る形・返る形の入れ物の名前と順番がまったく違った。
+
+    | 項目 | Bedrock（Nova、元のコード） | Gemini API |
+    |---|---|---|
+    | 呼び出し先 | `bedrock_client.invoke_model(modelId=...)` | `POST https://generativelanguage.googleapis.com/v1beta/models/<モデル>:generateContent`（Python 標準の `urllib.request`） |
+    | 認証 | Lambda の実行ロール（IAM） | ヘッダー `x-goog-api-key` |
+    | 会話の履歴 | `messages`、役割は `user`・`assistant`、本文は `content: [{text}]` | `contents`、役割は `user`・`model`、本文は `parts: [{text}]` |
+    | 生成の設定 | `inferenceConfig`（`maxTokens` など） | `generationConfig`（`maxOutputTokens` など） |
+    | 回答の取り出し | `response_body['output']['message']['content'][0]['text']` | `response_body['candidates'][0]['content']['parts'][0]['text']` |
+    | トークン数 | `usage`（`inputTokens`・`outputTokens`） | `usageMetadata`（`promptTokenCount`・`candidatesTokenCount`） |
+
+  - `index.py` は、画面とやりとりする履歴の役割は `assistant` のままにして、Gemini に送るときだけ `model` に変えた。回答を取り出す行（上の表の Gemini の列）は自分で書いた。それ以外の書き換え（`invoke_gemini`・`get_gemini_api_key` の関数、HTTP のエラーをログに残す処理）と `lambda.tf` は、Claude が作った版を使った。デプロイした `index.py` は、Claude の版と数行違っていた（自分で書いた行の付近と思われるが、原因は確かめられていない。文法チェックと動作は確認済み）。
 - API キーの渡し方：
+  - `aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string "$GEMINI_API_KEY"` で、Terraform を通さずに Secrets Manager に保存した（Codespaces secret のキーを使い、画面には出さない）。
+  - `lambda.tf` に、`data "aws_secretsmanager_secret" "gemini"`（名前からシークレットを探す。値は読まない）、このシークレットだけを対象にした `secretsmanager:GetSecretValue` の権限（別リソース `aws_iam_role_policy.chat_lambda_gemini_secret`）、Lambda の環境変数 `GEMINI_SECRET_ARN` を加えた。`index.py` は、最初の 1 回だけ Secrets Manager からキーを読んで、グローバル変数に覚えておく。
+  - plan は `Plan: 1 to add, 1 to change, 0 to destroy.`（権限の追加と、`aws_lambda_function.chat` の `source_code_hash`・環境変数の更新）。plan に出るのはシークレットの ARN だけで、キーの値は plan にも state にも出ない。適用して `Apply complete! Resources: 1 added, 1 changed, 0 destroyed.`
 - 観測した失敗と、その原因・修正の根拠：
+  - 1 回で動いたので、わざと `model_id` を存在しない `gemini-9.9-flash` にして観察した。
+  - plan（`0 to add, 1 to change, 0 to destroy`）も apply も成功した。Terraform はモデル名をただの文字として扱い、存在するかは確かめない。
+  - 画面から質問すると `エラーが発生しました: Request failed with status code 500`。画面には理由が出ない作り。
+  - Lambda のログ：`Gemini HTTP error: 404` と、Gemini のエラー本文 `"message": "models/gemini-9.9-flash is not found for API version v1beta, or is not supported for generateContent. ..."`、`"status": "NOT_FOUND"`。
+  - 原因：モデル名は URL（`.../models/<モデル>:generateContent`）の一部なので、存在しない名前は存在しない URL になり、404 になる（手順書の表の「接続：URL・パス」）。
+  - 修正の根拠：エラー本文が「モデルが見つからない」と言っていることと、最初の `curl` で `gemini-3.5-flash-lite` が動いたこと。`model_id` を戻して plan・apply し、同じ質問で回答が返ることを確かめた。
 - 動作の結果（Lambda のログなど）：
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+
+```text
+Using model: gemini-3.5-flash-lite
+Gemini response: {"candidates": [{"content": {"parts": [{"text": "クラウドとは、インターネットを介して、自分の手元にあるパソコンやスマホではなく、遠隔地にあるサーバーのデータやソフトウェアを利用する仕組みのことです。", "thoughtSignature": "（省略）"}], "role": "model"}, "finishReason": "STOP", "index": 0}], "usageMetadata": {"promptTokenCount": 13, "candidatesTokenCount": 32, "totalTokenCount": 45, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 13}], "serviceTier": "standard"}, "modelVersion": "gemini-3.5-flash-lite", "responseId": "tKYPa5i9Eciv5NoPy5KrmQk"}
+REPORT RequestId: 6e315283-1978-4b7f-9be7-29df6c68bf5c    Duration: 3340.86 ms  Billed Duration: 3680 ms        Memory Size: 128 MB     Max Memory Used: 92 MB  Init Duration: 338.47 ms
+```
+
+  - 会話を続けて「今の答えを、小学生にも分かるように言い換えてください。」と送ると、前の答えを受けて言い換えた（`assistant` → `model` の変換で、履歴が Gemini に伝わった）。入力トークンは 1 回目 13 → 2 回目 60（1 回目の質問 13 ＋ 1 回目の回答 32 ＋ 2 回目の質問 約 15）。
+  - 同じ質問の入力トークンは、Nova Lite 15、Gemini 13 と違った（モデルごとに、文章をトークンに区切るやり方が違う）。
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：`git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf` と、`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` に書き直して、plan は `Plan: 0 to add, 1 to change, 1 to destroy.`（`aws_iam_role_policy.chat_lambda_gemini_secret` の削除と、`aws_lambda_function.chat` の更新）。適用して `Apply complete! Resources: 0 added, 1 changed, 1 destroyed.`、ログは `Using model: us.amazon.nova-lite-v1:0`。Secrets Manager のシークレットは残してあり、片付けのときに削除する。
+- 発展1の気づき：
+  - Bedrock と Gemini では、同じ「質問して答えをもらう」でも、送る形・返る形（入れ物の名前と順番）がまったく違った。接続先を変えるには、この「約束」を一つずつ合わせる必要があり、先に `curl` で 1 回だけ試して形を確かめるのが役に立った。
+  - 存在しないモデル名でも plan と apply は成功し、使ってみて初めて失敗が分かった。画面には 500 としか出ず、本当の理由（404・モデルが見つからない）はログにしかなかった。plan と apply が通っても「動く」ことの保証にはならず、反映後に実際に使ってログを見る確認が要る。
+  - 会話を続けると、前の質問と回答も毎回入力に入るので、2 回目で入力が約 4.6 倍になった。基礎の月額試算で考えた「会話が長いと料金が何十倍にもなる」が、実際の数字で見えた。
 
 ### 発展2 の記録
 
