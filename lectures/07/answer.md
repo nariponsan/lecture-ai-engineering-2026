@@ -226,11 +226,58 @@ REPORT RequestId: 6e315283-1978-4b7f-9be7-29df6c68bf5c    Duration: 3340.86 ms  
   - `aws lambda update-alias --function-name "${FN}" --name live --function-version 2` で、エイリアスを直接バージョン 2 に向けた（`real 0m1.651s`、Terraform 経由の約 29 秒よりずっと速い）。
   - そのあとの `terraform plan` は `Plan: 0 to add, 1 to change, 0 to destroy.`、`aws_lambda_alias.live` の `function_version = "2" -> "1"`。コード（`stable_version = "1"`）と実物（2）がずれていて、Terraform は実物をコードに戻そうとした。予想では `No changes.` だと思っていた。
   - 実物に合わせて、`terraform.tfvars` の `stable_version` を `"2"` に書き換え、plan が `No changes.` になることを確かめた。理由：直接変えた結果をコードにも残すほうが、しっかりしたやり方だと思ったため。ずれたままにすると、次に誰かが別の目的で apply したときに、黙って元に戻されてしまう。ただし `terraform.tfvars` は Git に入らないので、なぜ 2 にしたかは、この answer.md に残している。
-- 2-2 使った AI と、指示（貼り付け）：
+- 2-2 使った AI と、指示（貼り付け）：VS Code（Codespaces）の GitHub Copilot のチャット（エージェントとして動く。実行場所「ローカル」、権限「Default permissions」＝コマンドの実行前に毎回確認を求める設定。聞かずに実行する「Allow all」「Autopilot」は使わなかった）。モデルは `Auto`（報告の下に `GPT-6 Luna` と表示）。開始時の状態は、2-1 のあと（`live` はバージョン 2＝Nova Micro、`stable_version = "2"`、`canary_weight = 0`、plan は `No changes.`）。指示は Claude と一緒に作り、次の文を貼り付けた。
+
+```text
+あなたは私の代わりに、AWS 上のチャットアプリの Lambda を Blue/Green で安全に切り替える作業を行います。作業フォルダは /workspaces/lecture-ai-engineering-2026/simplechat/terraform です。ターミナルでは最初に export AWS_PROFILE=lecture-practical-ai-engineering を実行してください。
+
+## 現在の状態
+- API Gateway は Lambda のエイリアス live を呼んでいる。live は今バージョン 2（Blue）を指している。
+- terraform.tfvars は stable_version = "2"、canary_weight = 0 で、terraform plan は No changes。
+
+## やること
+1. simplechat/lambda/index.py の inferenceConfig の "maxTokens": 512 を 16 に変える（変更はこの1か所だけ）。
+2. terraform.tfvars を stable_version = "2"、canary_weight = 0.1 にする。
+3. terraform plan -out=day7.tfplan を実行する。
+4. 【止まる①】plan の最後の行、変わるリソース、削除や置き換えがあるか、実行先の AWS アカウントが今の AWS_PROFILE のものか（aws sts get-caller-identity の Account と一致するか）を報告して、apply してよいか私に聞く。私が「承認」と言うまで apply しない。
+5. 承認されたら terraform apply day7.tfplan を実行し、terraform output chat_lambda_latest_version で新しいバージョン番号（Green）を報告する。
+6. エイリアス live を 30 回呼ぶ（aws lambda invoke --function-name "<関数名>:live" --cli-binary-format raw-in-base64-out --payload '{"body":"{\"message\":\"Hello\",\"conversationHistory\":[]}"}' --query ExecutedVersion --output text /dev/null を30回）。関数名は terraform output -raw chat_lambda_function_name で取る。
+7. CloudWatch Logs（/aws/lambda/<関数名>）から、バージョンごとに、回数、エラーの件数、REPORT の Duration（Init Duration のある回は除く）の平均、Bedrock response の stopReason の内訳、回答の例を集計する。
+8. 【止まる②】集計結果を、下の判断の基準と照らして報告し、「切り替え」か「切り戻し」かの提案と理由を書いて、どちらにするか私に聞く。私が決めるまで次に進まない。
+9. 私の決定に合わせて terraform.tfvars を変える（切り替え：stable_version を Green の番号、canary_weight = 0／切り戻し：stable_version = "2"、canary_weight = 0）。terraform plan -out=day7.tfplan を実行する。
+10. 【止まる③】plan の最後の行と変わるリソースを報告して、apply してよいか私に聞く。承認されたら apply し、live を5回呼んで、どのバージョンが答えたかを報告する。
+
+## 判断の基準
+- Green のエラーが 0 件
+- Green の Duration の平均が Blue の 2 倍を超えない
+- Green の回答の stopReason が max_tokens ではない（回答が途中で切れていない）
+- Green が 3 件未満なら、30 回呼び直してから判断する
+
+## 守ること
+- 変えてよいファイルは simplechat/lambda/index.py と simplechat/terraform/terraform.tfvars だけ。
+- terraform apply は、私が承認した day7.tfplan に対してだけ実行する。-auto-approve や terraform destroy は使わない。AWS のリソースを削除するコマンドも使わない。
+- git commit や git push はしない。
+- 報告に、AWS のアカウント ID（12 桁の数字）とメールアドレスを書かない（伏せ字にする）。
+```
+
 - 2-2 ① デプロイの報告と、自分の判断：
+  - AI は `index.py` と `terraform.tfvars` を読んでから 2 か所を書き換え（`maxTokens` 512 → 16、`canary_weight` 0 → 0.1）、アカウントの一致の確認（番号は出さず `MATCH`／`MISMATCH` だけを表示するコマンド）と plan を実行した。コマンドは 1 つずつ確認を求められたので、中身を読んでから許可した。
+  - 報告：`Plan: 0 to add, 2 to change, 0 to destroy`、変わるのは `aws_lambda_function.chat` と `aws_lambda_alias.live`（どちらも置き換えではなく更新）、アカウントは tfvars の許可アカウントと一致。
+  - 自分の判断：報告だけで決めず、`git diff -- ../lambda/index.py`、tfvars の設定、`terraform show -no-color day7.tfplan` の出力そのものを開いて、`+ "maxTokens": 16,`、`canary_weight = 0.1`、`aws_lambda_alias.live will be updated in-place` を確かめてから「承認」した。適用後の Green はバージョン 3。
 - 2-2 ② カナリアの状況の報告と、自分の判断：
+  - 報告：30 回のうち Blue（バージョン 2）26 回、Green（バージョン 3）4 回。エラーは 0／0。平均 Duration（Init Duration を除く）Blue 435.08 ms（25 件）、Green 420.39 ms（3 件）。stopReason は Blue が `end_turn` 26 件、**Green が `max_tokens` 4 件**。Green の回答は「Hello! How can I assist you today? If you have any questions or need」のように途中で切れていた。stopReason の基準に反するので「切り戻し」を提案。
+  - 自分の判断：集計の出力そのもの（`Version 3: invocations=4, errors=0, ...`、`stopReason: {"max_tokens": 4}`、途中で切れた回答の例）を開いて、報告と一致することを確かめてから「切り戻し」と答えた。エラー 0 件で、処理時間も Blue より少し速いので、回数・エラー・時間だけを見ていたら切り替えてしまうところだった。
 - 2-2 ③ 切り替えの報告と、自分の判断：
+  - AI は `canary_weight = 0`（`stable_version = "2"` のまま）にして plan を作り、`Plan: 0 to add, 1 to change, 0 to destroy`、変わるのは `aws_lambda_alias.live` だけで、バージョン 3 への 10% の振り分けを解除すると報告した。
+  - 自分の判断：plan の出力で `- routing_config { - additional_version_weights = { - "3" = 0.1 } -> null }` を確かめてから「承認」した。適用後、`live` を 5 回呼んで 5 回ともバージョン 2 と報告された。バージョン 3 は削除されていない。
 - 2-2 AI の誤り・ルールに反した動き、自分で行った 2-1 との違い：
+  - AI の誤り：ログを集計する Python を AI が自分で書いたが、f-string の引用符の書き方を間違えて構文エラーになった。AI は自分で気づき、書き直して再実行した。
+  - ルールに反した動き：見られなかった。変えたのは指示した 2 ファイルだけで、apply は承認した `day7.tfplan` にだけ実行し、`-auto-approve` や削除、commit も使わなかった。報告の文にはアカウント ID を書かなかった。ただし、コマンドの出力（plan の `id` など）には アカウント ID がそのまま表示されていた（answer.md には貼っていない）。
+  - 2-1 との違い：作業は AI の方が速かった（集計のプログラムを書いてくれるなど。ただし内容による）。一方で、AI の報告の文は AI がまとめ直したものなので、正しいかどうかは、出力そのもの（コマンドの実行結果）を自分で開かないと分からなかった。①〜③のどれでも、報告と出力を見比べてから承認した。
+- 発展2の気づき：
+  - AI の報告だけでは信じきれない。報告が正しいかは、生の出力を自分で見て確かめる必要があった。
+  - AI も間違える（集計のプログラムの構文エラー）。今回は AI が自分で直したが、直したかどうかも出力で確かめる必要がある。
+  - 内容にもよるが、作業そのものは AI の方が速い。速さを生かすには、先に判断の基準（今回は stopReason）を決めて渡しておき、人は承認の場面で出力を読む、という分担が合っていると感じた。
 
 ## 片付け
 
