@@ -284,6 +284,8 @@ REPORT RequestId: 6e315283-1978-4b7f-9be7-29df6c68bf5c    Duration: 3340.86 ms  
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：済 / 後で行う（予定の時期：　　）
-- `terraform destroy` の最後の行：
-- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
+- 片付けの状況：済（2026-12-03）
+- `terraform destroy` の最後の行：`Destroy complete! Resources: 37 destroyed.`（事前の `terraform plan -destroy` は `Plan: 0 to add, 0 to change, 37 to destroy.`。最初の 36 個に、発展2で足した `aws_lambda_alias.live` が加わった数。CloudFront の削除に 3 分 39 秒かかった）
+- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：`バケット simplechat-tfstate-************-us-east-1 を削除しました。`（バージョニングで残っていた `Versions: 49 件`、`DeleteMarkers: 32 件` も削除された）
+- 発展1で保存した API キー：Secrets Manager のシークレット `simplechat/gemini-api-key` を `aws secretsmanager delete-secret --force-delete-without-recovery` で削除した（Terraform の管理外なので、`terraform destroy` では消えない）。
+- 残っていないことの確認：AWS CLI で S3（`simplechat` の付くバケット）・CloudFront・Lambda・API Gateway・Cognito のユーザープール・CloudWatch Logs（`/aws/lambda/simplechat`）・Secrets Manager の一覧を表示し、すべて空（CloudFront は `None`）であることを確かめた。
